@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "package": "com.example.scheduledcommand.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
