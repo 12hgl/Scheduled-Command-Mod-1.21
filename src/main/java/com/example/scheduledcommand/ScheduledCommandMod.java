@@ -10,104 +10,106 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-// 模组主类：实现服务器端初始化接口
 public class ScheduledCommandMod implements DedicatedServerModInitializer {
-    // 配置文件路径：服务器根目录/scheduled command/scheduled_command.txt
     private static final File CONFIG_FILE = new File("scheduled command/scheduled_command.txt");
-
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    // 服务器实例（用于执行命令）
     private MinecraftServer server;
+    // 全局间隔变量，确保配置生效后全程复用
+    private long effectiveInterval = 10;
 
     @Override
     public void onInitializeServer() {
-        // 监听服务器启动完成事件
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.server = server;
-            // 模组启动成功日志
-            System.out.println("[scheduledcommand] 正在启动定时任务...");
-            startScheduledTask(); // 启动定时任务
+            System.out.println("[scheduled_command] 模组加载成功！正在初始化定时任务...");
+            startScheduledTask();
         });
 
-        // 监听服务器关闭事件，释放线程池
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
-            System.out.println("[scheduledcommand] 正在停止定时任务...");
+            System.out.println("[scheduled_command] 服务器关闭，正在停止定时任务...");
             scheduler.shutdown();
             try {
-                if (!scheduler.awaitTermination(1, TimeUnit.SECONDS)) {
-                    scheduler.shutdownNow();
-                    System.out.println("[scheduledcommand] 定时任务已强制停止");
+                if (scheduler.awaitTermination(1, TimeUnit.SECONDS)) {
+                    System.out.println("[scheduled_command] 定时任务已正常停止");
                 } else {
-                    System.out.println("[scheduledcommand] 定时任务已正常停止");
+                    scheduler.shutdownNow();
+                    System.out.println("[scheduled_command] 定时任务已强制停止");
                 }
             } catch (InterruptedException e) {
                 scheduler.shutdownNow();
-                System.out.println("[scheduledcommand] 定时任务停止时被中断，已强制停止");
+                System.err.println("[scheduled_command] 定时任务停止异常：" + e.getMessage());
             }
         });
     }
 
     /**
-     * 启动定时执行命令任务
+     * 启动定时任务：核心修复间隔生效逻辑，严格校验time参数
      */
     private void startScheduledTask() {
-        // 读取配置文件
         ConfigParser.ScheduledCommand config = ConfigParser.readConfig(CONFIG_FILE);
-
-        long interval;
+        // 严格解析执行间隔，避免默认值覆盖合法配置
         try {
-            interval = Long.parseLong(config.time);
-            if (interval <= 0) {
-                System.err.println("[scheduledcommand] 错误：执行间隔必须大于0秒，已更改为10秒");
-                interval = 10;
+            if (config.time == null || config.time.trim().isEmpty()) {
+                System.err.println("[scheduled_command] 错误：配置time字段为空，使用默认间隔10秒");
+                effectiveInterval = 10;
+            } else {
+                long parsed = Long.parseLong(config.time.trim());
+                if (parsed <= 0) {
+                    System.err.println("[scheduled_command] 错误：time必须大于0，使用默认间隔10秒");
+                    effectiveInterval = 10;
+                } else {
+                    effectiveInterval = parsed;
+                    System.out.println("[scheduled_command] 成功解析配置间隔：" + effectiveInterval + "秒");
+                }
             }
         } catch (NumberFormatException e) {
-            System.err.println("[scheduledcommand] 错误：时间格式非数字，已更改为10秒");
-            interval = 10;
+            System.err.println("[scheduled_command] 错误：time不是有效数字（配置值：" + config.time + "），使用默认间隔10秒");
+            effectiveInterval = 10;
         }
 
-        // 启动定时任务：初始延迟0秒，之后每interval秒执行一次
+        // 启动定时任务：仅初始化一次，使用全局生效间隔
         scheduler.scheduleAtFixedRate(
-            this::executeCommand,
-            0,
-            interval,
-            TimeUnit.SECONDS
+                this::executeCommand,
+                0,          // 初始延迟0秒执行第一次
+                effectiveInterval, // 后续按生效间隔执行
+                TimeUnit.SECONDS
         );
 
-        // 定时任务启动成功日志
-        System.out.println("[scheduledcommand] 加载任务成功！");
-        System.out.println("[scheduledcommand] 执行间隔：" + interval + "秒 | 待执行命令：" + config.command);
-        System.out.println("[scheduledcommand] 配置文件路径：" + CONFIG_FILE.getAbsolutePath());
+        // 打印最终生效信息，明确配置和命令
+        System.out.println("[scheduled_command] 定时任务启动完成！");
+        System.out.println("[scheduled_command] 实际生效间隔：" + effectiveInterval + "秒");
+        System.out.println("[scheduled_command] 待执行命令：" + config.command);
+        System.out.println("[scheduled_command] 配置文件路径：" + CONFIG_FILE.getAbsolutePath());
     }
 
     /**
-     * 执行服务器命令（适配MC 1.21，executeWithPrefix无返回值）
+     * 执行服务器命令：适配MC1.21 executeWithPrefix无返回值，优化异常捕获
      */
     private void executeCommand() {
         if (server == null || server.isStopped()) {
-            System.err.println("[scheduledcommand] 警告：服务器未就绪，跳过本次命令执行");
+            System.err.println("[scheduled_command] 警告：服务器未就绪，跳过本次命令执行");
             return;
         }
 
-        // 读取最新配置（支持热修改，无需重启服务器）
         ConfigParser.ScheduledCommand config = ConfigParser.readConfig(CONFIG_FILE);
         String command = config.command;
+        if (command == null || command.trim().isEmpty()) {
+            System.err.println("[scheduled_command] 警告：配置command字段为空，跳过本次执行");
+            return;
+        }
 
-        // 命令执行开始日志
-        System.out.println("\n[scheduledcommand] 开始执行命令：" + command);
-
-        // 主线程同步执行命令（避免线程安全问题）
+        System.out.println("\n[scheduled_command] 开始执行命令：" + command);
+        // 服务器主线程执行，避免线程安全问题
         server.execute(() -> {
             try {
                 CommandManager commandManager = server.getCommandManager();
-   
+                // 适配MC1.21：executeWithPrefix无返回值，直接执行
                 commandManager.executeWithPrefix(server.getCommandSource(), command);
-                // 无异常则视为命令执行成功
-                System.out.println("[scheduledcommand] 命令执行成功：" + command);
+                // 无异常即代表命令执行成功（MC内部解析成功）
+                System.out.println("[scheduled_command] 命令执行成功：无解析错误，游戏内已推送");
             } catch (Exception e) {
-                // 捕获命令执行异常（如命令不存在、参数错误）
-                System.err.println("[scheduledcommand] 命令执行失败：" + command);
-                System.err.println("[scheduledcommand] 异常信息：" + e.getMessage());
+                System.err.println("[scheduled_command] 命令执行失败：" + command);
+                System.err.println("[scheduled_command] 失败原因：" + e.getMessage());
             }
         });
     }

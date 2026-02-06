@@ -1,4 +1,5 @@
 plugins {
+    // 适配 MC 1.21 的 fabric-loom 稳定版本
     id 'fabric-loom' version '1.7.1'
     id 'maven-publish'
 }
@@ -25,7 +26,6 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
 }
-
 
 processResources {
     inputs.property "version", project.version
